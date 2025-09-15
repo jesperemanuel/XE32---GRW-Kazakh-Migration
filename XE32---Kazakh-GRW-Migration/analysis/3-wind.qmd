@@ -1,0 +1,151 @@
+---
+title: Download wind
+editor: source
+description: https://raphaelnussbaumer.com/GeoPressureManual/geopressuretemplate-wind.html
+---
+
+This script will help you download the wind data for a `tag` and define the movement model.
+
+```{r setup}
+id <- "XE32"
+
+knitr::opts_knit$set(root.dir = here::here())
+library(GeoPressureR)
+library(job)
+```
+
+## Set Copernicus credentials
+
+## Create tag
+
+Make sure you have already created the label file with the "1-label.qmd" script.
+
+```{r, cache = TRUE, message=FALSE}
+tag <- geopressuretemplate_tag(id, quiet=F)
+```
+
+## Download wind data
+
+The [job package](https://lindeloev.github.io/job) allows to download the wind data in the background and let your R console free to use.
+
+N.B! If the downloading fails, it sometimes helps to manually download data for some random date from the copernicus website.
+     Also, this step can take a long time....
+
+```{r, eval = FALSE}
+job({
+  tag_download_wind(tag, cds_token = "f5dd2909-5319-4753-9a08-c8f4a865dd52", overwrite = T)
+})
+```
+
+Check requests at <https://cds.climate.copernicus.eu/requests>
+
+## Define movement model
+
+### Add wind data
+
+```{r}
+graph <- graph_create(
+  tag,
+  thr_likelihood = config::get("graph_create", id)$thr_likelihood,
+  thr_gs = config::get("graph_create", id)$thr_gs
+)
+```
+
+```{r}
+graph <- graph_add_wind(
+  graph,
+  pressure = tag$pressure,
+  thr_as = config::get("graph_add_wind", id)$thr_as
+)
+```
+
+### Set movement model
+
+Check that the movement model defined in `config.yml` is adequate.
+
+```{r}
+graph <- graph_set_movement(graph,
+                              method = "gamma",
+                            shape = 7,
+                            scale = 6,
+                            low_speed_fix = 20
+)
+```
+
+Check the movement model
+
+```{r}
+plot_graph_movement(graph)
+```
+
+Compute GeoPressureR products
+
+```{r}
+path_most_likely <- graph_most_likely(graph, quiet = TRUE)
+marginal <- graph_marginal(graph, quiet = TRUE)
+path_simulation <- graph_simulation(graph, nj = 10, quiet = TRUE)
+```
+
+Plot
+```{r}
+plot(marginal, path = path_most_likely)
+plot_path(path_simulation, plot_leaflet = FALSE)
+```
+Extract flight information
+```{r}
+edge_simulation <- path2edge(path_simulation, graph)
+edge_most_likely <- path2edge(path_most_likely, graph)
+knitr::kable(head(edge_most_likely, 3), digits = 1)
+```
+
+Plot flight info
+```{r}
+edge_simulation$name <- glue::glue("{edge_simulation$stap_s}->{edge_simulation$stap_t}")
+plot1 <- ggplot(edge_simulation, aes(reorder(name, stap_s), abs(gs))) +
+  theme_bw() +
+  ylab("gs") +
+  geom_boxplot()
+plot2 <- ggplot(edge_simulation, aes(reorder(name, stap_s), abs(ws))) +
+  theme_bw() +
+  ylab("ws") +
+  geom_boxplot()
+plot3 <- ggplot(edge_simulation, aes(reorder(name, stap_s), abs(gs - ws))) +
+  theme_bw() +
+  ylab("as") +
+  geom_boxplot()
+plot4 <- ggplot(edge_simulation, aes(reorder(name, stap_s), duration)) +
+  theme_bw() +
+  ylab("duration") +
+  geom_point()
+
+plotly::subplot(
+  plotly::ggplotly(plot1),
+  plotly::ggplotly(plot2),
+  plotly::ggplotly(plot3),
+  plotly::ggplotly(plot4),
+  nrows = 4, titleY = TRUE
+)
+```
+
+Check that flight speed are coherent with movement model
+```{r}
+plot_graph_movement(graph) +
+  geom_histogram(
+    data = data.frame(as = abs(edge_simulation$gs - edge_simulation$ws)),
+    aes(x = as, y = after_stat(count) / sum(after_stat(count))),
+    color = "black", fill = NA, bins = 100
+  )
+```
+Save
+```{r}
+save(
+  tag,
+  graph,
+  path_most_likely,
+  path_simulation,
+  marginal,
+  edge_simulation,
+  edge_most_likely,
+  file = "./data/interim/XE32.RData"
+)
+```
